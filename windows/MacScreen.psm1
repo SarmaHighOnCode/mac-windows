@@ -399,6 +399,107 @@ namespace MacScreen {
 }
 '@
   }
+  if (-not ('MacScreen.Nvml' -as [type])) {
+    Add-Type -Language CSharp -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace MacScreen {
+  // NVIDIA's management library (nvml.dll ships with the driver; nvidia-smi is built on it).
+  // One in-process call instead of starting nvidia-smi.exe every check.
+  public static class Nvml {
+    [DllImport("nvml.dll")] static extern int nvmlInit_v2();
+    [DllImport("nvml.dll")] static extern int nvmlShutdown();
+    [DllImport("nvml.dll")] static extern int nvmlDeviceGetHandleByIndex_v2(uint i, out IntPtr d);
+    [DllImport("nvml.dll")] static extern int nvmlDeviceGetEncoderStats(IntPtr d, out uint n, out uint fps, out uint latUs);
+    [DllImport("nvml.dll")] static extern int nvmlDeviceGetUtilizationRates(IntPtr d, out ulong u);
+    [DllImport("nvml.dll")] static extern int nvmlDeviceGetEncoderUtilization(IntPtr d, out uint u, out uint periodUs);
+    [DllImport("nvml.dll")] static extern int nvmlDeviceGetPowerUsage(IntPtr d, out uint mw);
+    [DllImport("nvml.dll")] static extern int nvmlDeviceGetTemperature(IntPtr d, int sensor, out uint c);
+    [DllImport("nvml.dll")] static extern int nvmlDeviceGetPerformanceState(IntPtr d, out int p);
+    [StructLayout(LayoutKind.Sequential)] struct MemV2 { public uint version; public ulong total, reserved, free, used; }
+    [StructLayout(LayoutKind.Sequential)] struct MemV1 { public ulong total, free, used; }
+    [DllImport("nvml.dll")] static extern int nvmlDeviceGetMemoryInfo_v2(IntPtr d, ref MemV2 m);
+    [DllImport("nvml.dll")] static extern int nvmlDeviceGetMemoryInfo(IntPtr d, out MemV1 m);
+
+    static bool up; static IntPtr dev;
+
+    // sessions, fps, latencyUs, gpu%, enc%, watts, tempC, vramUsedMB, vramTotalMB, pstate (NaN = not read). null = no NVIDIA GPU.
+    public static double[] Read() {
+      try {
+        if (!up) {
+          if (nvmlInit_v2() != 0) return null;
+          if (nvmlDeviceGetHandleByIndex_v2(0, out dev) != 0) { nvmlShutdown(); return null; }
+          up = true;
+        }
+        double[] r = new double[10];
+        for (int i = 0; i < r.Length; i++) r[i] = double.NaN;
+        uint n, fps, lat, eu, ep, mw, t; ulong u; int p;
+        if (nvmlDeviceGetEncoderStats(dev, out n, out fps, out lat) == 0) { r[0] = n; r[1] = fps; r[2] = lat; }
+        if (nvmlDeviceGetUtilizationRates(dev, out u) == 0) r[3] = (uint)(u & 0xffffffff);
+        if (nvmlDeviceGetEncoderUtilization(dev, out eu, out ep) == 0) r[4] = eu;
+        if (nvmlDeviceGetPowerUsage(dev, out mw) == 0) r[5] = mw / 1000.0;
+        if (nvmlDeviceGetTemperature(dev, 0, out t) == 0) r[6] = t;
+        MemV2 m2 = new MemV2(); m2.version = (uint)Marshal.SizeOf(typeof(MemV2)) | (2u << 24);
+        bool memOk = false;
+        try { if (nvmlDeviceGetMemoryInfo_v2(dev, ref m2) == 0) { r[7] = m2.used >> 20; r[8] = m2.total >> 20; memOk = true; } } catch (EntryPointNotFoundException) { }
+        if (!memOk) { MemV1 m1; if (nvmlDeviceGetMemoryInfo(dev, out m1) == 0) { r[7] = m1.used >> 20; r[8] = m1.total >> 20; } }
+        if (nvmlDeviceGetPerformanceState(dev, out p) == 0 && p >= 0 && p <= 15) r[9] = p;
+        return r;
+      } catch (DllNotFoundException) { return null; } catch (EntryPointNotFoundException) { return null; }
+    }
+
+    // Lets the NVIDIA GPU power down while Apollo is stopped.
+    public static void Close() { if (up) { up = false; try { nvmlShutdown(); } catch { } } }
+  }
+
+  // Native Wi-Fi API instead of parsing `netsh wlan show interfaces` (no process start, no locale-dependent text).
+  public static class Wifi {
+    [DllImport("wlanapi.dll")] static extern int WlanOpenHandle(uint ver, IntPtr r, out uint neg, out IntPtr h);
+    [DllImport("wlanapi.dll")] static extern int WlanCloseHandle(IntPtr h, IntPtr r);
+    [DllImport("wlanapi.dll")] static extern int WlanEnumInterfaces(IntPtr h, IntPtr r, out IntPtr list);
+    [DllImport("wlanapi.dll")] static extern int WlanQueryInterface(IntPtr h, ref Guid g, int op, IntPtr r, out uint size, out IntPtr data, IntPtr type);
+    [DllImport("wlanapi.dll")] static extern int WlanGetNetworkBssList(IntPtr h, ref Guid g, IntPtr ssid, int bssType, bool sec, IntPtr r, out IntPtr list);
+    [DllImport("wlanapi.dll")] static extern void WlanFreeMemory(IntPtr p);
+
+    // Connected interface: receive Mbps, centre frequency MHz (0 = unknown). null = not connected / no Wi-Fi.
+    public static double[] Read() {
+      IntPtr h; uint neg;
+      try { if (WlanOpenHandle(2, IntPtr.Zero, out neg, out h) != 0) return null; } catch (DllNotFoundException) { return null; }
+      try {
+        IntPtr list; if (WlanEnumInterfaces(h, IntPtr.Zero, out list) != 0) return null;
+        try {
+          int n = Marshal.ReadInt32(list, 0);
+          for (int i = 0; i < n; i++) {
+            IntPtr info = IntPtr.Add(list, 8 + i * 532);           // WLAN_INTERFACE_INFO: GUID, WCHAR[256], state
+            if (Marshal.ReadInt32(info, 528) != 1) continue;        // wlan_interface_state_connected
+            Guid g = (Guid)Marshal.PtrToStructure(info, typeof(Guid));
+            uint sz; IntPtr c;
+            if (WlanQueryInterface(h, ref g, 7, IntPtr.Zero, out sz, out c, IntPtr.Zero) != 0) continue;   // current_connection
+            double rx; byte[] bssid = new byte[6];
+            try { rx = (uint)Marshal.ReadInt32(c, 580) / 1000.0; Marshal.Copy(IntPtr.Add(c, 560), bssid, 0, 6); }   // ulRxRate (kbps), dot11Bssid
+            finally { WlanFreeMemory(c); }
+            double mhz = 0; IntPtr bl;
+            if (WlanGetNetworkBssList(h, ref g, IntPtr.Zero, 3, false, IntPtr.Zero, out bl) == 0) {
+              try {
+                int m = Marshal.ReadInt32(bl, 4);
+                for (int j = 0; j < m; j++) {
+                  IntPtr e = IntPtr.Add(bl, 8 + j * 360);           // WLAN_BSS_ENTRY
+                  bool same = true;
+                  for (int b = 0; b < 6; b++) if (Marshal.ReadByte(e, 40 + b) != bssid[b]) { same = false; break; }
+                  if (same) { mhz = (uint)Marshal.ReadInt32(e, 92) / 1000.0; break; }   // ulChCenterFrequency (kHz)
+                }
+              } finally { WlanFreeMemory(bl); }
+            }
+            return new double[] { rx, mhz };
+          }
+          return null;
+        } finally { WlanFreeMemory(list); }
+      } finally { WlanCloseHandle(h, IntPtr.Zero); }
+    }
+  }
+}
+'@
+  }
   $script:NativeLoaded = $true
 }
 
@@ -791,29 +892,34 @@ $script:GuardLimits = @{
   CooldownSec     = 120
 }
 
-function ConvertFrom-MacScreenNvidiaSmi {
-  # One csv line from: nvidia-smi --query-gpu=encoder.stats.sessionCount,encoder.stats.averageFps,
-  #   encoder.stats.averageLatency,utilization.gpu,utilization.encoder,power.draw,temperature.gpu,
-  #   memory.used,memory.total,pstate --format=csv,noheader,nounits
-  [CmdletBinding()] param([AllowEmptyString()][string]$Line)
-  $f = @($Line -split ',' | ForEach-Object { $_.Trim() })
-  if ($f.Count -lt 10) { return $null }
-  $inv = [Globalization.CultureInfo]::InvariantCulture
-  $n = { param($s) $d = 0.0; if ([double]::TryParse($s, [Globalization.NumberStyles]::Float, $inv, [ref]$d)) { $d } else { $null } }
-  $sessions = & $n $f[0]
-  if ($null -eq $sessions) { return $null }
+function ConvertFrom-MacScreenNvml {
+  # [MacScreen.Nvml]::Read() values -> GPU record (NaN -> $null). Order: sessions, fps, latencyUs,
+  # gpu%, enc%, watts, tempC, vramUsedMB, vramTotalMB, pstate.
+  [CmdletBinding()] param([AllowNull()][double[]]$Values)
+  if ($null -eq $Values -or $Values.Count -lt 10 -or [double]::IsNaN($Values[0])) { return $null }
+  $v = New-Object object[] 10
+  for ($i = 0; $i -lt 10; $i++) { if (-not [double]::IsNaN($Values[$i])) { $v[$i] = $Values[$i] } }
   [pscustomobject]@{
-    EncoderSessions  = [int]$sessions
-    EncoderFps       = & $n $f[1]
-    EncoderLatencyMs = $(if ($null -ne (& $n $f[2])) { [math]::Round((& $n $f[2]) / 1000, 2) } else { $null })
-    GpuUtil          = & $n $f[3]
-    EncUtil          = & $n $f[4]
-    PowerW           = & $n $f[5]
-    TempC            = & $n $f[6]
-    VramUsedMB       = & $n $f[7]
-    VramTotalMB      = & $n $f[8]
-    PState           = $f[9]
+    EncoderSessions  = [int]$v[0]
+    EncoderFps       = $v[1]
+    EncoderLatencyMs = $(if ($null -ne $v[2]) { [math]::Round($v[2] / 1000, 2) } else { $null })
+    GpuUtil          = $v[3]
+    EncUtil          = $v[4]
+    PowerW           = $(if ($null -ne $v[5]) { [math]::Round($v[5], 1) } else { $null })
+    TempC            = $v[6]
+    VramUsedMB       = $v[7]
+    VramTotalMB      = $v[8]
+    PState           = $(if ($null -ne $v[9]) { 'P' + [int]$v[9] } else { $null })
   }
+}
+
+function Get-MacScreenWifiBand {
+  # Channel centre frequency (MHz) -> band name as Windows shows it; $null when unknown.
+  [CmdletBinding()] param([double]$MHz)
+  if ($MHz -ge 2400 -and $MHz -lt 2500) { return '2.4 GHz' }
+  if ($MHz -ge 4900 -and $MHz -lt 5925) { return '5 GHz' }
+  if ($MHz -ge 5925 -and $MHz -lt 7200) { return '6 GHz' }
+  return $null
 }
 
 function Get-MacScreenClientState {
@@ -896,7 +1002,6 @@ function Select-MacScreenOldLogs {
 $script:GuardDataDir    = Join-Path $env:ProgramData 'MacScreen'
 $script:GuardInstallDir = Join-Path $env:ProgramFiles 'MacScreen'
 $script:GuardTaskName   = 'MacScreen Guard'
-$script:NvidiaSmiQuery  = 'encoder.stats.sessionCount,encoder.stats.averageFps,encoder.stats.averageLatency,utilization.gpu,utilization.encoder,power.draw,temperature.gpu,memory.used,memory.total,pstate'
 
 function Get-MacScreenGuardDataDir { return $script:GuardDataDir }
 
@@ -914,14 +1019,33 @@ function Get-MacScreenVirtualAdapterId {
 function Get-MacScreenDriverHost {
   # The WUDFHost.exe of a virtual display driver (needs admin to read modules); the one holding the most memory
   # when both drivers are loaded. Falls back to the largest WUDFHost, marked not sure.
-  $hosts = @(Get-Process -Name WUDFHost -ErrorAction SilentlyContinue)
+  # -Cache (hashtable kept between checks) skips the module scan while the same host processes live (rescan every 10 min).
+  param([hashtable]$Cache)
   $found = @()
-  foreach ($h in $hosts) {
-    foreach ($v in $script:VirtualDrivers) {
-      try { if (@($h.Modules | Where-Object { $_.ModuleName -eq $v.Module }).Count -gt 0) { $found += [pscustomobject]@{ Process = $h; Sure = $true; Adapter = $v.Adapter } } } catch { }
+  if ($Cache -and $Cache.ContainsKey('Hosts') -and $Cache.Hosts.Count -gt 0 -and ((Get-Date) - $Cache.At).TotalMinutes -lt 10) {
+    foreach ($c in $Cache.Hosts) {
+      $p = $null
+      try { $p = [Diagnostics.Process]::GetProcessById($c.Id); if ($p.StartTime -ne $c.Start) { $p = $null } } catch { $p = $null }
+      if (-not $p) { $found = @(); break }
+      $found += [pscustomobject]@{ Process = $p; Sure = $true; Adapter = $c.Adapter }
+    }
+  }
+  if ($found.Count -eq 0) {
+    $hosts = @(Get-Process -Name WUDFHost -ErrorAction SilentlyContinue)
+    foreach ($h in $hosts) {
+      $mods = $null
+      try { $mods = @(foreach ($mm in $h.Modules) { if ($mm) { $mm.ModuleName } }) } catch { continue }
+      foreach ($v in $script:VirtualDrivers) {
+        if ($mods -contains $v.Module) { $found += [pscustomobject]@{ Process = $h; Sure = $true; Adapter = $v.Adapter } }
+      }
+    }
+    if ($Cache) {
+      $Cache.Hosts = @(foreach ($f in $found) { try { @{ Id = $f.Process.Id; Start = $f.Process.StartTime; Adapter = $f.Adapter } } catch { } })
+      $Cache.At = Get-Date
     }
   }
   if ($found.Count -gt 0) { return ($found | Sort-Object { $_.Process.PrivateMemorySize64 } -Descending | Select-Object -First 1) }
+  $hosts = @(Get-Process -Name WUDFHost -ErrorAction SilentlyContinue)
   $big = $hosts | Sort-Object PrivateMemorySize64 -Descending | Select-Object -First 1
   if ($big) { return [pscustomobject]@{ Process = $big; Sure = $false } }
 }
@@ -944,7 +1068,8 @@ function Read-MacScreenApolloLogTail {
 function Get-MacScreenSample {
   # One measurement. $State carries log offset, client state and cached Wi-Fi between calls.
   param([hashtable]$State)
-  foreach ($k in 'LogOffset','Client','WifiAt','WifiMbps','WifiBand','CpuTimes') { if (-not $State.ContainsKey($k)) { $State[$k] = $null } }
+  foreach ($k in 'LogOffset','Client','WifiAt','WifiMbps','WifiBand','CpuTimes','SunPid','SunStart') { if (-not $State.ContainsKey($k)) { $State[$k] = $null } }
+  if (-not $State.ContainsKey('HostCache')) { $State.HostCache = @{} }
   Initialize-MacScreenNative
   $now = Get-Date
   $svc = Get-Service -Name $script:ApolloService -ErrorAction SilentlyContinue
@@ -953,7 +1078,16 @@ function Get-MacScreenSample {
   $log = Read-MacScreenApolloLogTail -Path (Join-Path $script:DefaultApolloDir 'config\sunshine.log') -Offset ([long]$State.LogOffset)
   $State.LogOffset = $log.Offset
   $started = $null
-  if ($apollo) { try { $started = @(Get-Process -Name sunshine -ErrorAction Stop | ForEach-Object { try { $_.StartTime } catch { } } | Where-Object { $_ } | Sort-Object)[0] } catch { } }
+  if ($apollo) {
+    # Oldest sunshine.exe start time, re-read only when the process set changes.
+    $procs = @([Diagnostics.Process]::GetProcessesByName('sunshine'))
+    $pids = (@($procs | ForEach-Object Id | Sort-Object) -join ',')
+    if ($pids -ne $State.SunPid) {
+      $State.SunPid = $pids
+      $State.SunStart = @($procs | ForEach-Object { try { $_.StartTime } catch { } } | Where-Object { $_ } | Sort-Object)[0]
+    }
+    $started = $State.SunStart
+  }
   $State.Client = Update-MacScreenClientState -Lines $log.Lines -Previous $State.Client -ApolloRunning $apollo -Now $now -ApolloStarted $started
 
   $disp = @(Get-MacScreenDisplay)
@@ -972,20 +1106,20 @@ function Get-MacScreenSample {
   }
   $State.CpuTimes = $ct
 
-  $hostInfo = Get-MacScreenDriverHost
+  $hostInfo = Get-MacScreenDriverHost -Cache $State.HostCache
   $hostMB = 0; $hostHandles = 0; $hostSure = $false
   if ($hostInfo -and $hostInfo.Sure) { $hostMB = [math]::Round($hostInfo.Process.PrivateMemorySize64 / 1MB); $hostHandles = $hostInfo.Process.HandleCount; $hostSure = $true }
   elseif ($hostInfo) { $hostMB = $null; $hostHandles = $null }   # not sure which WUDFHost is SudoVDA: never act on a guess
 
+  # GPU and Wi-Fi only matter while Apollo runs; leaving them alone otherwise lets the NVIDIA GPU sleep.
   $gpu = $null
-  $smi = Join-Path $env:windir 'System32\nvidia-smi.exe'
-  if (Test-Path $smi) { $gpu = ConvertFrom-MacScreenNvidiaSmi ((& $smi "--query-gpu=$script:NvidiaSmiQuery" --format=csv,noheader,nounits 2>$null) | Select-Object -First 1) }
+  if ($apollo) { $gpu = ConvertFrom-MacScreenNvml ([MacScreen.Nvml]::Read()) }
+  else { [MacScreen.Nvml]::Close(); $State.WifiAt = $null; $State.WifiMbps = $null; $State.WifiBand = $null }
 
-  if (-not $State.WifiAt -or ($now - $State.WifiAt).TotalSeconds -ge 30) {
-    $w = & netsh wlan show interfaces 2>$null | Out-String
-    $State.WifiMbps = $null; $State.WifiBand = $null
-    if ($w -match '(?im)^\s*Receive rate \(Mbps\)\s*:\s*(\d+)') { $State.WifiMbps = [int]$Matches[1] }
-    if ($w -match '(?im)^\s*Band\s*:\s*(.+?)\s*$') { $State.WifiBand = $Matches[1] }
+  if ($apollo -and (-not $State.WifiAt -or ($now - $State.WifiAt).TotalSeconds -ge 30)) {
+    $w = [MacScreen.Wifi]::Read()
+    $State.WifiMbps = $(if ($w) { [int]$w[0] } else { $null })
+    $State.WifiBand = $(if ($w) { Get-MacScreenWifiBand $w[1] } else { $null })
     $State.WifiAt = $now
   }
 
@@ -1170,6 +1304,9 @@ function ConvertFrom-MacScreenHistory {
   [CmdletBinding()] param([AllowEmptyCollection()][string[]]$Lines, [datetime]$Since)
   foreach ($l in @($Lines)) {
     if (-not $l -or $l[0] -ne '{') { continue }
+    # Cheap pre-check on the raw text: JSON parsing is the slow part, skip lines that cannot match.
+    if ($l -notmatch '"type":"sample","time":"([^"]+)"') { continue }
+    try { if ([datetime]$Matches[1] -lt $Since) { continue } } catch { }
     try { $o = $l | ConvertFrom-Json } catch { continue }
     if ($o.type -ne 'sample') { continue }
     $t = [datetime]$o.time
@@ -1194,13 +1331,12 @@ function Get-MacScreenDashboardStatus {
   # Guard's status.json when fresh (< 20 s); otherwise a live sample taken here (no admin: no driver numbers).
   param([hashtable]$LiveState)
   $st = Join-Path $script:GuardDataDir 'status.json'
-  if (Test-Path $st) {
-    try {
-      $raw = Get-Content $st -Raw
-      $o = $raw | ConvertFrom-Json
-      if (((Get-Date) - [datetime]$o.updated).TotalSeconds -lt 20) { return '{"live":false,"status":' + $raw + '}' }
-    } catch { }
-  }
+  try {
+    $fi = New-Object IO.FileInfo($st)
+    if ($fi.Exists -and ([datetime]::UtcNow - $fi.LastWriteTimeUtc).TotalSeconds -lt 20) {
+      return '{"live":false,"status":' + [IO.File]::ReadAllText($st) + '}'
+    }
+  } catch { }
   $s = Get-MacScreenSample -State $LiveState
   $o = [pscustomobject]@{ updated = (Get-Date).ToString('o'); mode = 'live'; sample = (ConvertTo-MacScreenPlainSample $s); events = @() }
   return '{"live":true,"status":' + ($o | ConvertTo-Json -Depth 6 -Compress) + '}'
@@ -1231,9 +1367,12 @@ function Start-MacScreenDashboard {
   $lastHit = Get-Date
   $utf8 = New-Object Text.UTF8Encoding($false)
   try {
+    $accept = $listener.AcceptTcpClientAsync()
     while (((Get-Date) - $lastHit).TotalMinutes -lt $IdleMinutes) {
-      if (-not $listener.Pending()) { Start-Sleep -Milliseconds 100; continue }
-      $client = $listener.AcceptTcpClient()
+      # Sleeps in the kernel until a request arrives (wakes once a minute to check the idle limit).
+      if (-not $accept.Wait(60000)) { continue }
+      $client = $accept.Result
+      $accept = $listener.AcceptTcpClientAsync()
       try {
         $client.ReceiveTimeout = 3000
         $stream = $client.GetStream()

@@ -79,7 +79,7 @@ powershell -File windows\macscreen.ps1 <command>
 
 ### Guard and dashboard
 
-`guard install` (admin, once) adds a hidden task that starts at logon and checks every 5 s while Apollo runs (every 30 s otherwise, ~75 ms per check, below-normal priority). It:
+`guard install` (admin, once) adds a hidden task that starts at logon and checks every 5 s while Apollo runs (every 30 s otherwise, below-normal priority). A check reads everything in-process through native APIs (NVIDIA's NVML for the encoder, the Windows Wi-Fi API, display and memory calls) and takes about 15-25 ms of CPU; it starts no other programs, and it leaves the NVIDIA GPU alone while Apollo is stopped so the GPU can power down. It:
 
 - restarts only the virtual display driver when it holds leaked memory and no Mac screen exists;
 - ends a session the Mac left more than 5 minutes ago;

@@ -1,12 +1,31 @@
 Describe 'guard: parsing' {
   BeforeAll { Import-Module "$PSScriptRoot\..\MacScreen.psm1" -Force }
-  It 'reads nvidia-smi csv into numbers' {
-    $g = ConvertFrom-MacScreenNvidiaSmi '1, 59.8, 4120, 12, 3, 24.10, 55, 1437, 8188, P0'
-    $g.EncoderSessions | Should -Be 1; $g.EncoderFps | Should -Be 59.8; $g.EncoderLatencyMs | Should -Be 4.12
+  It 'turns NVML readings into a GPU record' {
+    $g = ConvertFrom-MacScreenNvml ([double[]](1, 60, 4120, 12, 3, 24.137, 55, 1437, 8188, 0))
+    $g.EncoderSessions | Should -Be 1; $g.EncoderFps | Should -Be 60; $g.EncoderLatencyMs | Should -Be 4.12
     $g.GpuUtil | Should -Be 12; $g.EncUtil | Should -Be 3; $g.PowerW | Should -Be 24.1; $g.TempC | Should -Be 55
-    $g.VramUsedMB | Should -Be 1437; $g.PState | Should -Be 'P0'
+    $g.VramUsedMB | Should -Be 1437; $g.VramTotalMB | Should -Be 8188; $g.PState | Should -Be 'P0'
   }
-  It 'returns null on bad nvidia-smi output' { ConvertFrom-MacScreenNvidiaSmi 'NVIDIA-SMI has failed' | Should -BeNullOrEmpty }
+  It 'leaves unread NVML values empty' {
+    $g = ConvertFrom-MacScreenNvml ([double[]](0, 0, 0, [double]::NaN, 1, [double]::NaN, 50, 1, 2, [double]::NaN))
+    $g.GpuUtil | Should -BeNullOrEmpty; $g.PowerW | Should -BeNullOrEmpty; $g.PState | Should -BeNullOrEmpty; $g.TempC | Should -Be 50
+  }
+  It 'returns null without an NVIDIA GPU' {
+    ConvertFrom-MacScreenNvml $null | Should -BeNullOrEmpty
+    ConvertFrom-MacScreenNvml ([double[]](@([double]::NaN) * 10)) | Should -BeNullOrEmpty
+  }
+  It 'names the Wi-Fi band from the channel frequency' {
+    Get-MacScreenWifiBand 2437 | Should -Be '2.4 GHz'
+    Get-MacScreenWifiBand 5745 | Should -Be '5 GHz'
+    Get-MacScreenWifiBand 6115 | Should -Be '6 GHz'
+    Get-MacScreenWifiBand 0 | Should -BeNullOrEmpty
+  }
+  It 'skips history lines before the window without parsing them' {
+    $lines = @('{"type":"sample","time":"2026-12-07T10:00:00","s":{bad json',
+               '{"type":"sample","time":"2026-12-07T19:00:00","s":{"ClientConnected":true,"HostPrivateMB":5,"Gpu":{"EncoderFps":60,"GpuUtil":9,"EncUtil":2}}}')
+    $p = @(ConvertFrom-MacScreenHistory -Lines $lines -Since ([datetime]'2026-12-07T18:00:00'))
+    $p.Count | Should -Be 1; $p[0].fps | Should -Be 60
+  }
   It 'tracks the last client state and its time from Apollo log lines' {
     $s = Get-MacScreenClientState (Get-Content "$PSScriptRoot\fixtures\apollo-log-tail.txt")
     $s.Connected | Should -BeTrue
