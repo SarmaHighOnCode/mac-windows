@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MacScreen Monitor</title>
+<style>
+  :root {
+    --bg: #0d0f12; --panel: #15181d; --panel2: #1b1f25; --line: #262b33;
+    --text: #e8eaed; --muted: #8b939e; --faint: #5b636e;
+    --ok: #3ccf8e; --warn: #f2b84b; --bad: #ff6b6b; --accent: #6aa8ff; --accent2: #b48cff;
+  }
+  :root[data-theme="light"] {
+    --bg: #f5f6f8; --panel: #ffffff; --panel2: #f0f2f5; --line: #e1e4e8;
+    --text: #15181d; --muted: #5b636e; --faint: #9aa1ab;
+    --ok: #1a9d63; --warn: #b77a06; --bad: #d23f3f; --accent: #2f6fd6; --accent2: #7a4fd0;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 20px 16px 40px; }
+  header { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 18px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0; letter-spacing: .2px; }
+  .pill { display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px; border-radius: 999px;
+    background: var(--panel2); border: 1px solid var(--line); font-weight: 600; font-size: 13px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--faint); }
+  .pill.ok .dot { background: var(--ok); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ok) 20%, transparent); }
+  .pill.warn .dot { background: var(--warn); }
+  .pill.bad .dot { background: var(--bad); }
+  .spacer { flex: 1; }
+  .meta { color: var(--muted); font-size: 12px; }
+  button { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 8px;
+    padding: 5px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+  .grid { display: grid; gap: 14px; grid-template-columns: repeat(12, 1fr); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; min-width: 0; }
+  .span4 { grid-column: span 4; } .span6 { grid-column: span 6; } .span8 { grid-column: span 8; } .span12 { grid-column: span 12; }
+  @media (max-width: 900px) { .span4, .span6, .span8 { grid-column: span 12; } }
+  .label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .6px; font-weight: 600; }
+  .big { font-size: 44px; font-weight: 650; line-height: 1.05; margin-top: 6px; font-variant-numeric: tabular-nums; }
+  .big small { font-size: 16px; color: var(--muted); font-weight: 500; margin-left: 4px; }
+  .sub { color: var(--muted); margin-top: 4px; font-size: 13px; }
+  .row { display: flex; justify-content: space-between; gap: 10px; padding: 7px 0; border-top: 1px solid var(--line);
+    font-variant-numeric: tabular-nums; }
+  .row:first-of-type { border-top: 0; }
+  .row span:first-child { color: var(--muted); }
+  .ok-t { color: var(--ok); } .warn-t { color: var(--warn); } .bad-t { color: var(--bad); }
+  canvas { width: 100%; height: 70px; display: block; margin-top: 10px; }
+  .bar { height: 6px; border-radius: 4px; background: var(--panel2); overflow: hidden; margin-top: 6px; }
+  .bar > i { display: block; height: 100%; background: var(--accent); width: 0; transition: width .4s; }
+  .events { max-height: 260px; overflow: auto; }
+  .ev { display: grid; grid-template-columns: 76px 120px 1fr; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; }
+  .ev:first-child { border-top: 0; }
+  .ev .t { color: var(--faint); font-variant-numeric: tabular-nums; }
+  .ev .a { font-weight: 600; }
+  .note { color: var(--faint); font-size: 12px; margin-top: 8px; }
+  .empty { color: var(--faint); padding: 8px 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>MacScreen Monitor</h1>
+    <span id="state" class="pill"><span class="dot"></span><span id="stateText">Connecting…</span></span>
+    <span class="spacer"></span>
+    <span class="meta" id="source"></span>
+    <button id="theme" type="button">Theme</button>
+  </header>
+
+  <div class="grid">
+    <section class="card span4">
+      <div class="label">Stream frame rate (ROG encoder)</div>
+      <div class="big"><span id="fps">–</span><small>fps</small></div>
+      <div class="sub" id="fpsSub">Encoder latency –</div>
+      <canvas id="cFps"></canvas>
+      <div class="note">Apollo only sends a new frame when something on the Mac screen changes. A still screen shows low fps; drag a window to see the real maximum (target 60).</div>
+    </section>
+
+    <section class="card span4">
+      <div class="label">Mac screen (virtual display)</div>
+      <div class="big" id="vmode" style="font-size:30px">–</div>
+      <div class="sub" id="vsub">–</div>
+      <div style="margin-top:12px">
+        <div class="row"><span>Signal</span><span id="vsig">–</span></div>
+        <div class="row"><span>Mac connected</span><span id="client">–</span></div>
+        <div class="row"><span>ROG screen</span><span id="rog">–</span></div>
+      </div>
+    </section>
+
+    <section class="card span4">
+      <div class="label">Virtual display driver memory</div>
+      <div class="big"><span id="leak">–</span><small>MB</small></div>
+      <div class="sub" id="leakSub">–</div>
+      <canvas id="cLeak"></canvas>
+      <div class="note">Known SudoVDA leak (Apollo issues #1544, #1634). The guard frees it after each session.</div>
+    </section>
+
+    <section class="card span6">
+      <div class="label">ROG GPU (NVIDIA)</div>
+      <div class="row"><span>GPU load</span><span id="gpu">–</span></div>
+      <div class="row"><span>Encoder load</span><span id="enc">–</span></div>
+      <div class="row"><span>Power</span><span id="pw">–</span></div>
+      <div class="row"><span>Temperature</span><span id="temp">–</span></div>
+      <div class="row"><span>Video memory</span><span id="vram">–</span></div>
+      <canvas id="cGpu"></canvas>
+    </section>
+
+    <section class="card span6">
+      <div class="label">ROG system</div>
+      <div class="row"><span>CPU</span><span id="cpu">–</span></div>
+      <div class="bar"><i id="cpuBar"></i></div>
+      <div class="row" style="margin-top:6px"><span>RAM</span><span id="ram">–</span></div>
+      <div class="bar"><i id="ramBar"></i></div>
+      <div class="row" style="margin-top:6px"><span>Memory budget (commit)</span><span id="commit">–</span></div>
+      <div class="bar"><i id="commitBar"></i></div>
+      <div class="row" style="margin-top:6px"><span>Wi-Fi</span><span id="wifi">–</span></div>
+      <div class="row"><span>Apollo</span><span id="apollo">–</span></div>
+    </section>
+
+    <section class="card span12">
+      <div class="label">Guard actions</div>
+      <div class="events" id="events"><div class="empty">No actions yet.</div></div>
+    </section>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const MAX = 180;                         // points kept per chart (~15 min at 5 s)
+  const hist = { fps: [], leak: [], gpu: [], enc: [] };
+
+  // Theme: remembered per browser.
+  try { const t = localStorage.getItem('ms-theme'); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
+  $('theme').onclick = () => {
+    const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem('ms-theme', next); } catch (e) {}
+    drawAll();
+  };
+
+  function spark(canvas, series, colors, maxHint) {
+    const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+    canvas.width = w * dpr; canvas.height = h * dpr;
+    const g = canvas.getContext('2d'); g.scale(dpr, dpr); g.clearRect(0, 0, w, h);
+    let max = maxHint || 1;
+    series.forEach(s => s.forEach(v => { if (v != null && v > max) max = v; }));
+    g.strokeStyle = css('--line'); g.lineWidth = 1;
+    g.beginPath(); g.moveTo(0, h - 0.5); g.lineTo(w, h - 0.5); g.stroke();
+    series.forEach((s, i) => {
+      if (s.length < 2) return;
+      g.strokeStyle = css(colors[i]); g.lineWidth = 2; g.lineJoin = 'round'; g.beginPath();
+      s.forEach((v, j) => {
+        const x = (j / (MAX - 1)) * w + (w - (s.length - 1) / (MAX - 1) * w), y = h - 3 - ((v || 0) / max) * (h - 8);
+        j ? g.lineTo(x, y) : g.moveTo(x, y);
+      });
+      g.stroke();
+    });
+  }
+  function drawAll() {
+    spark($('cFps'), [hist.fps], ['--accent'], 60);
+    spark($('cLeak'), [hist.leak], ['--warn'], 500);
+    spark($('cGpu'), [hist.gpu, hist.enc], ['--accent', '--accent2'], 100);
+  }
+  window.addEventListener('resize', drawAll);
+
+  function push(k, v) { hist[k].push(v); if (hist[k].length > MAX) hist[k].shift(); }
+  const fmt = (v, d = 0) => v == null ? '–' : Number(v).toFixed(d);
+  const cls = (el, v, warn, bad) => { el.className = v == null ? '' : v >= bad ? 'bad-t' : v >= warn ? 'warn-t' : ''; };
+  const bar = (id, pct) => { $(id).style.width = Math.max(0, Math.min(100, pct || 0)) + '%';
+    $(id).style.background = pct >= 95 ? css('--bad') : pct >= 90 ? css('--warn') : css('--accent'); };
+  function text(id, v) { $(id).textContent = v; }
+
+  function render(st, live) {
+    const s = st.sample || {}, g = s.Gpu || {};
+    // State pill
+    const pill = $('state');
+    let label = 'Apollo off', kind = '';
+    if (s.ApolloRunning && s.ClientConnected && s.VirtualPresent) { label = 'Mac screen live'; kind = 'ok'; }
+    else if (s.ApolloRunning && s.VirtualPresent) { label = 'Mac disconnected (session paused)'; kind = 'warn'; }
+    else if (s.ApolloRunning) { label = 'Apollo ready, Mac not connected'; kind = ''; }
+    pill.className = 'pill ' + kind; text('stateText', label);
+    text('source', (live ? 'Live view (guard not running)' : 'Guard ' + (st.mode || '')) + ' · updated ' +
+      (st.updated ? new Date(st.updated).toLocaleTimeString() : '–'));
+
+    // FPS
+    const fps = s.ClientConnected ? g.EncoderFps : null;
+    text('fps', fps == null ? '–' : fmt(fps, 0));
+    text('fpsSub', g.EncoderSessions ? `Encoder latency ${fmt(g.EncoderLatencyMs, 1)} ms · ${g.EncoderSessions} session(s)` : 'No stream running');
+    push('fps', fps);
+
+    // Virtual display
+    if (s.VirtualPresent) {
+      text('vmode', `${s.VirtualW}×${s.VirtualH} @ ${s.VirtualHz} Hz`);
+      text('vsub', s.VirtualHz === 120 ? 'Double refresh (stream stays 60)' : s.VirtualHz === 60 ? 'Matches the Mac panel' : 'Unusual rate: guard will fix');
+      const ok = s.SignalMatches;
+      $('vsig').textContent = ok ? `${s.SignalW}×${s.SignalH} ✓ matches` : `${s.SignalW}×${s.SignalH} ✗ mismatched`;
+      $('vsig').className = ok ? 'ok-t' : 'bad-t';
+    } else { text('vmode', 'Not active'); text('vsub', 'Start "Mac Screen" in Moonlight on the Mac'); text('vsig', '–'); $('vsig').className = ''; }
+    text('client', s.ClientConnected ? 'yes' : (s.ClientSince ? 'no, since ' + new Date(s.ClientSince).toLocaleTimeString() : 'no'));
+    text('rog', s.RogW ? `${s.RogW}×${s.RogH} @ ${s.RogHz} Hz (untouched)` : '–');
+
+    // Driver leak
+    text('leak', s.HostPrivateMB == null ? '–' : fmt(s.HostPrivateMB));
+    text('leakSub', s.HostPrivateMB == null ? 'Needs the guard (admin) to identify the driver process' :
+      `${fmt(s.HostHandles)} handles · warns at 2048 MB, freed when the session ends`);
+    cls($('leak'), s.HostPrivateMB, 1024, 2048);
+    push('leak', s.HostPrivateMB);
+
+    // GPU
+    text('gpu', g.GpuUtil == null ? '–' : fmt(g.GpuUtil) + ' %');
+    text('enc', g.EncUtil == null ? '–' : fmt(g.EncUtil) + ' %');
+    text('pw', g.PowerW == null ? '–' : fmt(g.PowerW, 1) + ' W · ' + (g.PState || ''));
+    text('temp', g.TempC == null ? '–' : fmt(g.TempC) + ' °C'); cls($('temp'), g.TempC, 80, 87);
+    text('vram', g.VramUsedMB == null ? '–' : `${fmt(g.VramUsedMB)} / ${fmt(g.VramTotalMB)} MB`);
+    push('gpu', g.GpuUtil); push('enc', g.EncUtil);
+
+    // System
+    text('cpu', s.CpuPct == null ? '–' : s.CpuPct + ' %'); bar('cpuBar', s.CpuPct);
+    text('ram', s.RamTotalGB ? `${fmt(s.RamUsedGB, 1)} / ${fmt(s.RamTotalGB, 1)} GB` : '–'); bar('ramBar', s.RamTotalGB ? 100 * s.RamUsedGB / s.RamTotalGB : 0);
+    text('commit', s.CommitLimitGB ? `${fmt(s.CommitUsedGB, 1)} / ${fmt(s.CommitLimitGB, 1)} GB (${fmt(s.CommitPct)} %)` : '–');
+    cls($('commit'), s.CommitPct, 90, 95); bar('commitBar', s.CommitPct);
+    text('wifi', s.WifiMbps ? `${s.WifiMbps} Mbps · ${s.WifiBand || ''}` : 'not connected');
+    text('apollo', s.ApolloRunning ? 'running' : 'stopped');
+
+    // Events
+    const ev = (st.events || []).slice().reverse();
+    const box = $('events'); box.textContent = '';
+    if (!ev.length) { const d = document.createElement('div'); d.className = 'empty'; d.textContent = 'No actions yet.'; box.appendChild(d); }
+    ev.forEach(e => {
+      const row = document.createElement('div'); row.className = 'ev';
+      const t = document.createElement('span'); t.className = 't'; t.textContent = new Date(e.time).toLocaleTimeString();
+      const a = document.createElement('span'); a.className = 'a'; a.textContent = e.action;
+      a.classList.add(e.action.startsWith('warn') ? 'warn-t' : e.action === 'end-session' ? 'bad-t' : 'ok-t');
+      const r = document.createElement('span'); r.textContent = e.reason + (e.result ? ' → ' + e.result : '');
+      row.append(t, a, r); box.appendChild(row);
+    });
+    drawAll();
+  }
+
+  async function backfill() {
+    try {
+      const r = await fetch('/api/history?minutes=15', { cache: 'no-store' });
+      if (!r.ok) return;
+      const rows = await r.json();
+      rows.slice(-MAX).forEach(x => { push('fps', x.fps); push('leak', x.leak); push('gpu', x.gpu); push('enc', x.enc); });
+    } catch (e) {}
+  }
+  async function tick() {
+    try {
+      const r = await fetch('/api/status', { cache: 'no-store' });
+      if (r.ok) { const j = await r.json(); render(j.status, j.live); }
+      else { text('stateText', 'Monitor error ' + r.status); }
+    } catch (e) { $('state').className = 'pill bad'; text('stateText', 'Monitor not running'); }
+  }
+  backfill().then(() => { tick(); setInterval(tick, 3000); });
+})();
+</script>
+</body>
+</html>

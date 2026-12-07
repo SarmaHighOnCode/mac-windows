@@ -1,0 +1,10 @@
+# Test output
+.pester-results/
+*.log
+TestResults.xml
+
+# Local working notes (not part of the project)
+CLAUDE.md
+HANDOFF.md
+.claude/
+notes/

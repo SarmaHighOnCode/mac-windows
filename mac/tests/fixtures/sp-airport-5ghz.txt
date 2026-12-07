@@ -1,0 +1,21 @@
+Wi-Fi:
+
+      Interfaces:
+        en0:
+          Card Type: Wi-Fi  (0x14E4, 0x4378)
+          Status: Connected
+          Current Network Information:
+            <redacted>:
+              PHY Mode: 802.11ax
+              Channel: 149 (5GHz, 80MHz)
+              Country Code: US
+              Network Type: Infrastructure
+              Security: WPA2/WPA3 Personal
+              Signal / Noise: -42 dBm / -93 dBm
+              Transmit Rate: 960
+              MCS Index: 8
+          Other Local Wi-Fi Networks:
+            <redacted>:
+              PHY Mode: 802.11n
+              Channel: 6 (2GHz, 20MHz)
+              Network Type: Infrastructure

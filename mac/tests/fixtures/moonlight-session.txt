@@ -1,0 +1,33 @@
+00:00:21 - SDL Info (0): Starting RTSP handshake...
+00:00:22 - SDL Info (0): Starting video stream...
+00:00:53 - SDL Info (0): Quit event received
+00:00:53 - SDL Info (0): 
+Global video stats
+------------------
+Incoming frame rate from network: 29.26 FPS
+Decoding frame rate: 29.26 FPS
+Rendering frame rate: 29.20 FPS
+Host processing latency min/max/average: 1.7/158.5/2.7 ms
+Frames dropped by your network connection: 0.00%
+Frames dropped due to network jitter: 0.11%
+Average network latency: 7 ms (variance: 0 ms)
+Average decoding time: 5.54 ms
+Average frame queue delay: 0.66 ms
+Average rendering time (including monitor V-sync latency): 1.22 ms
+00:00:53 - SDL Info (0): Stopping video stream...
+02:16:21 - SDL Info (0): Starting video stream...
+02:25:20 - SDL Info (0): 
+Global video stats
+------------------
+Incoming frame rate from network: 60.25 FPS
+Decoding frame rate: 60.25 FPS
+Rendering frame rate: 60.25 FPS
+Host processing latency min/max/average: 3.7/4.7/4.2 ms
+Frames dropped by your network connection: 0.00%
+Frames dropped due to network jitter: 0.00%
+Average network latency: 8 ms (variance: 1 ms)
+Average decoding time: 5.48 ms
+Average frame queue delay: 4.50 ms
+Average rendering time (including monitor V-sync latency): 1.19 ms
+02:25:20 - SDL Info (0): Stopping video stream...
+02:33:34 - SDL Info (0): Starting video stream...
